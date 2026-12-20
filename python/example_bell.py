@@ -16,8 +16,10 @@ async def main(ids: list[str]) -> None:
         a, b = qubis.ids
         print(f"connected to {a} and {b}")
 
+        # Show the full state on the LEDs ("Full Reveal" in the Qubi app).
         for device_id in (a, b):
-            await qubis.set_visualizer(device_id, "husimi")
+            await qubis.set_visualizer(device_id, "rainbow")
+        for device_id in (a, b):
             await qubis.reset(device_id)
 
         await qubis.h(a)

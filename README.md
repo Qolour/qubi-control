@@ -9,6 +9,7 @@ reset, change the visualizer, and read the quantum state back.
 | `qubi_control.proto` | The messages, as one self-contained protobuf file. |
 | `python/qubi_control.py` | A reference client in one file (bleak + protobuf). Read it, run it, or port it. |
 | `python/example_bell.py` | Entangle two Qubis and measure them. |
+| `LICENSE` | MIT. Use it, change it, build on it. |
 
 Written against Qubi firmware 1.4.
 

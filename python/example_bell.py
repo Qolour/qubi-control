@@ -27,6 +27,11 @@ async def main(ids: list[str]) -> None:
         ids_in_block, amplitudes = await qubis.state(a)
         print("state:", ids_in_block, [f"{x:.2f}" for x in amplitudes])
 
+        # Hold the Bell pair so you can look at it. The program keeps relaying
+        # between the Qubis while it waits.
+        print("holding the Bell state for 5 seconds")
+        await asyncio.sleep(5)
+
         print("measured:", await qubis.measure(a), await qubis.measure(b))
 
 

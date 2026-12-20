@@ -1,0 +1,207 @@
+// Qubi control protocol: the public subset.
+//
+// Everything a program needs to drive Qubis over BLE: gates, measurement,
+// reset, settings (visualizer, brightness, relay) and reading the state back.
+// See README.md next to this file for the transport and the rules of use.
+//
+// This file is a self-contained view of the messages the Qubi firmware uses.
+// Message names, field names, field numbers and types match the firmware's
+// exactly, so the bytes are identical; it only leaves out messages and fields
+// a controller never needs. Fields you do not see here may still arrive on the
+// wire: protobuf skips them.
+//
+// Length limits in comments are enforced by the firmware (fixed-size buffers).
+// A whole frame, type byte included, must not exceed 510 bytes; a Qubi drops
+// anything longer without a reply.
+
+syntax = "proto3";
+
+package qubi.control;
+
+// ── Basic types ─────────────────────────────────────────────────────────────
+
+message Complex {
+  float real = 1;
+  float imag = 2;
+}
+
+// A unit vector on the Bloch sphere. +z is |0>, -z is |1>, +x is |+>.
+message Direction {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+}
+
+// A Qubi's id: the LAST 4 CHARACTERS of its BLE name, as ASCII bytes.
+// "QUBI_A0B1C2D3E4F5" has id "E4F5". Max 10 bytes.
+message IDType {
+  bytes data = 1;
+}
+
+// A label for a gate. The matrix is what gets applied; the label is what the
+// Qubi app shows in its circuit view. Use GATE_U for an arbitrary matrix.
+enum GateType {
+  GATE_I = 0;
+  GATE_X = 1;
+  GATE_Y = 2;
+  GATE_Z = 3;
+  GATE_H = 4;
+  GATE_HY = 5;
+  GATE_S = 6;
+  GATE_T = 7;
+  GATE_TDG = 8;
+  reserved 9, 10, 13, 14, 15, 20;
+  GATE_MEASURE = 11;
+  GATE_U = 12;
+  GATE_SDG = 16;
+  GATE_RX = 17;
+  GATE_RY = 18;
+  GATE_RZ = 19;
+}
+
+// EXACTLY 4 entries, row-major: [m00, m01, m10, m11]. Must be unitary.
+// A wrong length can make the Qubi restart.
+message OneQubitOperator {
+  repeated Complex matrix = 1;
+  GateType gate_type = 2;
+}
+
+// EXACTLY 16 entries, row-major 4x4, in the basis |q1 q2> where q1 is
+// device_id_1 (the high bit) and q2 is device_id_2. Must be unitary.
+// A wrong length can make the Qubi restart.
+//
+// gate_type + num_controls are the label: CX is {GATE_X, num_controls: 1},
+// CZ is {GATE_Z, num_controls: 1}; an uncontrolled gate has num_controls 0.
+message TwoQubitOperator {
+  repeated Complex matrix = 1;
+  GateType gate_type = 2;
+  uint32 num_controls = 3;
+}
+
+// 2^n amplitudes for the n qubits in device_ids. device_ids[0] is the HIGH bit
+// of the amplitude index: for ids [A, B], amplitudes are |00>, |01>, |10>,
+// |11> with A written first. Max 32 amplitudes, 4 ids.
+message Statevector {
+  repeated Complex amplitudes = 1;
+  repeated IDType device_ids = 2;
+}
+
+// ── Commands: program → Qubi ────────────────────────────────────────────────
+// Leave sent_time_us at 0. The Qubi stamps arrival on its own clock.
+// animation_duration_us is how long the LEDs take to show the change
+// (300000 is the app's default; 0 applies instantly).
+
+// Type byte 0x01. Apply a one-qubit gate to device_id.
+message UserOneQubitGateEvent {
+  int64 sent_time_us = 1;
+  IDType device_id = 2;
+  OneQubitOperator op = 3;
+  int64 animation_duration_us = 4;
+}
+
+// Type byte 0x02. Apply a two-qubit gate. For a controlled gate, device_id_1
+// is the control and device_id_2 the target.
+message UserTwoQubitGateEvent {
+  int64 sent_time_us = 1;
+  IDType device_id_1 = 2;
+  IDType device_id_2 = 3;
+  TwoQubitOperator op = 4;
+  int64 animation_duration_us = 5;
+}
+
+// Type byte 0x03. Measure device_id along `direction` (z = 1 for the
+// computational basis). The outcome arrives as a ManagerMeasurementEvent.
+message UserMeasurementEvent {
+  int64 sent_time_us = 1;
+  IDType device_id = 2;
+  Direction direction = 3;
+  int64 animation_duration_us = 4;
+}
+
+// Type byte 0x14. Reset device_id to |0>. If it was entangled, the rest of
+// the group collapses as if device_id had been measured.
+message UserInitializationEvent {
+  int64 sent_time_us = 1;
+  IDType device_id = 2;
+  int64 animation_duration_us = 3;
+}
+
+// Type byte 0x1B. Set one named setting. device_id empty = the Qubi that
+// receives the write. setting_name max 64 chars, string_value max 160.
+message SettingsUpdateMessage {
+  string setting_name = 1;
+  oneof value {
+    bool bool_value = 2;
+    float float_value = 3;
+    int32 int_value = 4;
+    string string_value = 5;
+  }
+  IDType device_id = 6;
+}
+
+// Type byte 0x13. Keep the Qubi out of its screensaver for duration_seconds
+// (max 255) from now. A Qubi resting on its charger goes idle after 30 s and
+// its screensaver then moves the state on its own, so send this every 10 s or
+// so while your program is in charge. Applies to the Qubi that receives it.
+message PauseIdleEvent {
+  uint32 duration_seconds = 2;
+}
+
+// Type byte 0x32. Ask for the state of device_id. Only the Qubi that
+// currently holds that state answers.
+message StatevectorSnapshotRequestEvent {
+  IDType device_id = 1;
+}
+
+// ── Events: Qubi → program ──────────────────────────────────────────────────
+
+// Type byte 0x33. The whole block the answering Qubi holds for the requested
+// qubit: 2 amplitudes if it is unentangled, 2^n if it is in an entangled
+// group. requested_device_index is the position of the requested id in
+// statevector.device_ids.
+message StatevectorSnapshotResponseEvent {
+  uint32 requested_device_index = 1;
+  Statevector statevector = 2;
+}
+
+message Measured {
+  Statevector start_statevector = 1;
+  repeated IDType measured_device_ids = 2;
+  Statevector end_statevector = 3;
+  int64 start_time_us = 4;
+  int64 duration_us = 5;
+  Direction basis = 6;
+  // false = found along +basis (|0> for z), true = found along -basis (|1>).
+  bool is_result_1 = 7;
+}
+
+// Type byte 0x07. A measurement happened (yours, or someone shaking a Qubi).
+// The outcome for a qubit is in the event whose device_ids equals
+// action.measured_device_ids. When an entangled qubit is measured a second
+// event follows for the rest of its group (device_ids = the rest); that one
+// only describes how the others collapsed.
+message ManagerMeasurementEvent {
+  repeated IDType device_ids = 1;
+  int64 sent_time_us = 2;
+  Measured action = 3;
+  int64 animation_duration_us = 4;
+  // true = not a real measurement: the qubit was collapsed because the Qubi
+  // holding its entangled partner went out of range.
+  bool is_due_to_non_contactable = 5;
+}
+
+// Type byte 0x0D. Each Qubi announces itself about three times a second. A
+// program only needs the sender's id (to learn which link is which Qubi);
+// the rest of the message is for other Qubis, so it is left out here and a
+// relay forwards the frame untouched.
+message DeviceInfoEvent {
+  IDType device_id = 3;
+}
+
+// Every "Manager" event (type bytes 0x05, 0x06, 0x07, 0x08, 0x10, 0x11, 0x18,
+// 0x1A, 0x1D, 0x48) starts with the ids of the qubits it applies to as field
+// 1. Parsing any of them as this message reads just that list, which is all
+// a program needs to recognise "my gate was applied".
+message ManagerEventHeader {
+  repeated IDType device_ids = 1;
+}

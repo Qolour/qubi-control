@@ -12,6 +12,10 @@ reset, change the visualizer, and read the quantum state back.
 
 Written against Qubi firmware 1.4.
 
+> **This is a beta.** It is shared as is. The protocol can change with new
+> firmware, and there is no guarantee that this guide or the code will be
+> maintained. Questions: [andrew@qolour.com](mailto:andrew@qolour.com).
+
 ## The protocol in one minute
 
 A Qubi is a BLE peripheral with one service and one characteristic that matter:

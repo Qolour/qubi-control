@@ -32,7 +32,13 @@ async def main(ids: list[str]) -> None:
         print("holding the Bell state for 5 seconds")
         await asyncio.sleep(5)
 
-        print("measured:", await qubis.measure(a), await qubis.measure(b))
+        # Measuring one half collapses the other, so both Qubis react here.
+        first = await qubis.measure(a)
+        print(f"measured {a}: {first}")
+        await asyncio.sleep(3)
+        # The partner has already collapsed: this always agrees with the first.
+        second = await qubis.measure(b)
+        print(f"measured {b}: {second}")
 
 
 if __name__ == "__main__":

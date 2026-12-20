@@ -545,13 +545,32 @@ class Qubis:
         raise NoAck(f"no confirmation for frame type 0x{data[0]:02x} after {attempts} attempt(s)")
 
 
-async def scan(seconds: float = 5.0) -> list:
-    """Nearby Qubis as (BLEDevice, name) pairs, strongest signal first."""
+async def scan(seconds: float = 5.0, enough: Callable[[list[str]], bool] | None = None) -> list:
+    """Nearby Qubis as (BLEDevice, name) pairs, strongest signal first.
+
+    Listens for `seconds`, or stops early once enough(names) is true. A Qubi
+    advertises a few times a second, but one short scan can still miss it.
+    """
     from bleak import BleakScanner
 
-    found = await BleakScanner.discover(timeout=seconds, return_adv=True, service_uuids=[SERVICE_UUID])
-    ranked = sorted(found.values(), key=lambda pair: pair[1].rssi, reverse=True)
-    return [(device, adv.local_name or device.name or "") for device, adv in ranked]
+    seen: dict[str, tuple] = {}  # address -> (device, name, rssi)
+    done = asyncio.Event()
+
+    def on_advert(device, advert) -> None:
+        # The name is in the scan response, which can arrive after the first
+        # advert: keep a name once we have one.
+        name = advert.local_name or device.name or seen.get(device.address, (None, ""))[1]
+        seen[device.address] = (device, name, advert.rssi)
+        if enough and enough([n for _, n, _ in seen.values()]):
+            done.set()
+
+    async with BleakScanner(on_advert, service_uuids=[SERVICE_UUID]):
+        try:
+            await asyncio.wait_for(done.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
+    ranked = sorted(seen.values(), key=lambda entry: entry[2], reverse=True)
+    return [(device, name) for device, name, _ in ranked]
 
 
 async def connect(count: int | None = None, ids: Sequence[str] | None = None, relay: bool = True) -> Qubis:
@@ -559,12 +578,16 @@ async def connect(count: int | None = None, ids: Sequence[str] | None = None, re
 
     ids: connect to exactly these 4-character ids. count: the nearest N.
     """
-    found = await scan()
     if ids is not None:
-        chosen = [(d, n) for d, n in found if n[-4:] in set(ids)]
-        if len(chosen) != len(ids):
+        wanted = set(ids)
+        found = await scan(15.0, enough=lambda names: wanted <= {n[-4:] for n in names})
+        chosen = [(d, n) for d, n in found if n[-4:] in wanted]
+        if len(chosen) != len(wanted):
             raise RuntimeError(f"wanted {list(ids)}, found {[n for _, n in found]}")
     else:
+        found = await scan()  # a full listen, so "nearest" means something
+        if count and len(found) < count:
+            found = await scan(10.0, enough=lambda names: len(names) >= count)
         chosen = found[:count]
         if not chosen or (count and len(chosen) < count):
             raise RuntimeError(f"wanted {count} Qubis, found {[n for _, n in found]}")
